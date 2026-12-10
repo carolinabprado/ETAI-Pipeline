@@ -182,6 +182,45 @@ Added three new models: gradient boosting, HistGradientBoosting (the same algori
     random_forest   0.723 (std 0.013)   F1 0.606   by far the slowest
   All tied: the numeric imputer only sees the numeric columns, and they say little about each other, so no model-based imputer guesses much better than the median. Kept the median.
 
+  Second part (11_deployment): main.py now saves the final fitted pipeline to models/model.joblib (Adult: models/adult_model.joblib)
+  New predict.py (next to main.py) loads it and predicts a CSV from the terminal, with no training:
+    python predict.py data/compas_new_people.csv predictions.csv
+  The output has one row per input row: id, probability of reoffending and the prediction at 0.5 (20 rows in, 20 rows out, duplicates and "?" included)
+
+  Week 11: 25/Nov Practical Class
+
+  Outliers: invalid (breaks a rule, already turned into a gap) vs extreme (38 priors, a real person) vs anomalous (a rare combination)
+  New AnomalyScore step, right after preprocessing and before feature selection: Isolation Forest or LOF fitted on each fold's training rows, appends how unusual each person is as one more column (anomaly_score)
+  LOF needs n_neighbors bigger than the largest group of identical people (14 in COMPAS), otherwise the scores explode; we use 20
+  The method is chosen in the config (anomaly.method: none, isolation_forest, lof) and recorded on the scoreboard and in the report
+  My guess before running: the score won't help, the unusual people are the ones with many priors and the model already sees that
+  Check: the top 5% most unusual by Isolation Forest reoffend 72% of the time vs 44% for everyone else (LOF: 55% vs 45%)
+  ex on the results (ROC-AUC, xgboost, untuned, CV):
+    none               0.723 (std 0.016)
+    isolation_forest   0.718 (std 0.013)   vs none -0.005, folds won 1/5, p = 0.10
+    lof                0.719 (std 0.018)   vs none -0.004, folds won 1/5, p = 0.11
+  Guess was right: the outliers do reoffend more, but because of their priors and juvenile counts, which the model already has. The score adds nothing new and even costs a little. Kept "none"
+
+  Week 12: 02/Dec Practical Class
+
+  Time-dependent data (Beijing PM2.5 example): for any row with a date, ask "at the moment of the prediction, could I have known this?"
+  Time-ordered folds (never shuffled), a gap as long as the label's horizon, past-only fills (ffill, expanding median, not interpolate) and past-only windows (shift(1).rolling, never center=True)
+  Leaks seen in the notebook: centred window +0.13 fake ROC-AUC, shuffled folds +0.05, interpolate +0.01, no gap +0.01
+  COMPAS has one row per person and no dates, so the pipeline doesn't change; applied it in the group project instead (time-ordered folds with a 90-day gap)
+
+  Week 13: 09/Dec Practical Class
+
+  Explaining the model: permutation importance (global, how much the score drops when a column is shuffled), SHAP (how much each feature moved one prediction away from the average person) and LIME (a small linear model around one person)
+  New src/explain.py; main.py explains the final model after the refit and saves the plots in results/explain_<run>/ (rankings, SHAP bar/beeswarm, waterfall + LIME + side by side per person)
+  Few-shot learning (15_few_shot): just the idea (class means of a pretrained embedding + cosine + softmax), no pipeline change
+  ex on the results (xgboost, 13 features, selection off):
+    permutation importance (ROC-AUC drop)   mean |SHAP|
+    priors_per_adult_year   0.122           0.117
+    age                     0.025           0.042
+    priors_count            0.012           0.036
+  Same top 3 in both. Our week 6 feature priors_per_adult_year is now the top one; priors_count drops because the two share the same information
+
+
 
 # Baseline Predictive Pipeline -- ETAI
 
@@ -232,6 +271,10 @@ This table is updated after each practical class, so you can always see what cha
 | 8 | XGBoost + feature selection | `src/model.py` gains `xgboost` (`XGBClassifier`) and a `VoteSelector` (random forest, gradient boosting and L1 logistic regression vote; features with at least `min_votes` votes are kept); `build_pipeline()` takes `selection_config` and `memory` and adds a `"select"` step between `"prep"` and `"model"`; `config.yaml` gains a `feature_selection` section (`select__min_votes` tuned with the model) and an `xgboost` search space (incl. `gamma`, `reg_alpha`); `main.py` caches the fitted steps in a temporary folder per run, prints the features kept and adds a `feature_selection` column to the scoreboard; the report header records the selection setting; `xgboost` added to `requirements.txt`. |
 | 9 | Beyond COMPAS (option A: Adult income) | `main.py` takes the config file as an argument (default `config.yaml`); new `config_adult.yaml`; `src/preprocessing.py` gains `_placeholders_to_nan()` (placeholder tokens → NaN in every text column, not only those in `canonical_categories`) and `split_features_target()` reads the benchmark column from the config; `fairness_report()` compares with an existing score only if `data.benchmark_score` is set; `add_engineered_features()` runs only with `preprocessing.engineered_features: true`; `output.scoreboard` per config; new `src/predict.py` predicts the rows of `predict.path` after the final refit (rows out = rows in). The COMPAS run is unchanged. |
 | 10 | Missing values | `src/preprocessing.py` gains `_NUMERIC_IMPUTERS` (`median`, `mean`, `knn` = `KNNImputer`, `iterative` = `IterativeImputer` (MICE, one completed dataset), `random_forest` = `IterativeImputer` with a `RandomForestRegressor` (missForest idea)), all learned from the features only; `build_preprocessor()` now scales the numeric columns first and then imputes with `imputation.numeric_strategy`; `config.yaml` / `config_adult.yaml` gain `numeric_strategy`, `n_neighbors`, `max_iter`, `n_estimators`; `main.py` prints the imputer and adds an `imputer` column to the scoreboard; the report header records both imputers. The default (median) gives the same numbers as before. |
+| 11 | Outliers | `src/preprocessing.py` gains `AnomalyScore` (Isolation Forest or LOF with `novelty=True`, fitted on the training rows of each fold, appends `anomaly_score`); `build_pipeline()` takes `anomaly_config` and adds an `"anomaly"` step between `"prep"` and `"select"`; `config.yaml` gains an `anomaly` section (`method: "none"` by default); `main.py` adds an `anomaly` column to the scoreboard and passes the feature names through the step; the report header records the method. No new packages. |
+| 12 | Time-dependent data | No change: COMPAS has no dates (the rules were applied in the group project: time-ordered folds, 90-day gap, past-only features). |
+| 13 | Explanations (+ few-shot, no change) | New `src/explain.py`: `permutation_importances()` (on the validation rows of each fold), `shap_explanation()` (TreeExplainer in probability units), `lime_explanations()`, `explain_global()` and `explain_rows()` with their plots; `config.yaml` gains an `explain` section; `main.py` explains the final model after the refit and saves the plots to `results/explain_<run>/`; `shap`, `lime`, `matplotlib`, `joblib` added to `requirements.txt`. |
+
 
 ## Preprocessing decisions
 
@@ -415,6 +458,24 @@ The numeric imputer is set in `preprocessing.imputation.numeric_strategy`. Numer
 | `random_forest` | `IterativeImputer` + `RandomForestRegressor` (missForest idea) | 0.723 ± 0.013 (by far the slowest) |
 
 They are all tied (differences of at most 0.001, against a fold-to-fold std of ~0.015). A model-based imputer is only as good as the columns it can see: ours only sees the numeric columns, which say little about each other (the number of juvenile charges barely tells you someone's age). In the class notebook, letting the imputers also see `age_cat` halved their error on `age`, while the median couldn't use it. The median stays the default: same score, simplest and fastest. (`iterative` and `random_forest` print a `ConvergenceWarning`: after `max_iter: 10` rounds the filled values still move a little. Harmless here, since the scores don't change.)
+
+### Predicting new data (week 10)
+
+    python main.py                                                  # train, evaluate, save models/model.joblib
+    python predict.py data/compas_new_people.csv predictions.csv    # predict, no training
+
+`predictions.csv` has one row per input row: `id`, `probability` (of reoffending in two years) and `prediction` (1 if the probability is at least 0.5). Rows are never dropped: duplicates get the same answer twice, gaps and `"?"` are filled by the saved imputer, and unseen categories don't crash the encoders. For Adult: `python predict.py data/adult_new.csv predictions/adult.csv --config config_adult.yaml`.
+
+### Outliers (week 11)
+
+The `anomaly` step adds how unusual each person is as a feature. Isolation Forest and LOF flag different people (global vs local unusual). The most unusual people do reoffend more (72% vs 44%), but the score didn't help the model (0.718 / 0.719 vs 0.723): it only repeats what priors and the juvenile counts already say. Kept `method: "none"`.
+
+### Explaining the model (week 13)
+
+Top 3 features are the same for permutation importance and SHAP: `priors_per_adult_year`, `age`, `priors_count`. Correlated features share credit, so `priors_count` looks less important than it is (the model gets the same information from `priors_per_adult_year`).
+
+- **Person 9783** (probability 0.87): many priors for their age (`priors_per_adult_year` = 1.0) adds +0.30 to the average 0.49; 6 priors and being under 25 add a bit more. LIME agrees (`priors_per_adult_year > 0.33` +0.33, `priors_count > 4` +0.13, `age <= 25` +0.10), fidelity R² 0.60, so reasonably trustworthy.
+- **Person 2656** (probability 0.14): few priors per adult year (−0.20) and being older (age −0.10, age_cat −0.03) pull the probability down. LIME points the same way (`priors_per_adult_year <= 0.12` −0.12, `age > 42` −0.09), but its fidelity R² is only 0.14, so here only SHAP should be trusted.
 
 
 ## Environment setup

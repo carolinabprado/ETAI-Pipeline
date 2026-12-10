@@ -135,6 +135,7 @@ tuning:
 output:
   results_dir: "results_adult"   # own folder, so the scoreboard doesn't mix COMPAS and Adult runs
   scoreboard: "results_adult/runs.csv"
+  model_path: "models/adult_model.joblib"   # week 10: own file, so it doesn't overwrite the COMPAS model
 
 # week 9: after the final refit, predict the new people (same cleaning, no de-duplication, every row kept)
 predict:
