@@ -37,6 +37,7 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str) -> str:
                       ) if selection.get("enabled") else "Feature selection: off\n"
 
     imputation = config["preprocessing"].get("imputation", {})      # week 10
+    anomaly = (config.get("anomaly") or {}).get("method", "none")   # week 11   
     cv = config["cv"]
     header = (
         f"Run: {run}\n"
@@ -50,6 +51,7 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str) -> str:
         f"Metrics: {', '.join(cv['metrics'])}  (selection metric: {cv['selection_metric']})\n"
         f"Locked test set: size={config['test_set']['size']}  "
         f"random_state={config['test_set']['random_state']}  (not evaluated)\n"
+        f"Anomaly score: {anomaly}\n"
         f"{tuning_line}"
         f"{selection_line}"
         + "=" * 60 + "\n\n"

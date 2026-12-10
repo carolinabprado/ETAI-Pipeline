@@ -20,6 +20,7 @@ import shutil
 import tempfile
 from datetime import datetime
 
+import joblib
 import optuna
 import yaml
 from sklearn.model_selection import StratifiedKFold
@@ -40,6 +41,7 @@ from src.preprocessing import (
 from src.results import save_run, save_scores
 from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
 from src.predict import predict_new_rows
+from src.explain import explain_global, explain_rows
 
 
 def load_config(path: str = "config.yaml") -> dict:
@@ -91,8 +93,12 @@ def main(config_path: str = "config.yaml"):
     print(f"Feature selection: {selection}")
     imputer = config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median")    # week 10
     print(f"Numeric imputer: {imputer} (after scaling)")
+    anomaly_config = config.get("anomaly") or {}                    # week 11
+    anomaly = anomaly_config.get("method", "none")
+    print(f"Anomaly score: {anomaly}")
     cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")
-    pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir)
+    pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir,
+                              anomaly_config=anomaly_config)
 
     floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"})
     floor_scores, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv,
@@ -157,7 +163,10 @@ def main(config_path: str = "config.yaml"):
     refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
     report += "\n" + refit + "\n"
     # week 8: which features the final model actually uses
+    # (week 11: the names go through the anomaly step too, so anomaly_score is listed when it's on)
     feature_names = pipeline.named_steps["prep"].get_feature_names_out()
+    if "anomaly" in pipeline.named_steps:
+        feature_names = pipeline.named_steps["anomaly"].get_feature_names_out(feature_names)
     if selection_enabled:
         kept = list(feature_names[pipeline.named_steps["select"].get_support()])
         kept_line = f"Features kept: {len(kept)} of {len(feature_names)}: {', '.join(kept)}"
@@ -168,19 +177,41 @@ def main(config_path: str = "config.yaml"):
     # week 7: the scoreboard -- one row per run, with the floor and the untuned score on the same folds
     row = {"run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
-           "feature_selection": selection, "imputer": imputer,
+           "feature_selection": selection, "imputer": imputer, "anomaly": anomaly,
            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
     runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
-    board = (same.fillna({"feature_selection": "off", "imputer": "median"})   # runs before week 8 / 10 had neither column
+    board = (same.fillna({"feature_selection": "off", "imputer": "median", "anomaly": "none"})   # older runs had no such column
              .sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "encoder", "scaler", "imputer", "feature_selection", "mean", "std", "untuned", "floor"]]             .rename(columns={"mean": selection_metric})
+             [["run", "model", "tuned", "encoder", "scaler", "imputer", "anomaly", "feature_selection", "mean", "std", "untuned", "floor"]]             .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
     report += f"\nScoreboard:\n{board}\n"
+
+    # week 13: explain the final model (global + chosen people); plots in results/explain_RUN/
+    explain_config = config.get("explain") or {}
+    if explain_config.get("enabled", False):
+        print("\nExplaining the final model (permutation importance, SHAP, LIME) ...", flush=True)
+        explain_dir = os.path.join(config.get("output", {}).get("results_dir", "results"), f"explain_{run}")
+        explanations = explain_global(pipeline, X_dev, y_dev, cv, config, explain_dir)
+        id_column = config["diagnostics"]["id_column"]
+        ids = df_clean.loc[X_dev.index, id_column]
+        rows = X_dev[ids.isin(explain_config.get("ids", [])).to_numpy()]
+        rows.index = ids[rows.index]
+        explanations += explain_rows(pipeline, X_dev, rows, config, explain_dir)
+        print(explanations)
+        report += explanations
+
+    # week 10: save the final fitted pipeline; predict.py loads it to predict new data
+    model_path = config.get("output", {}).get("model_path", "models/model.joblib")
+    os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
+    pipeline.set_params(memory=None)                # the cache folder is deleted below; the saved model doesn't need it
+    joblib.dump(pipeline, model_path)
+    report += f"Model saved: {model_path}\n"
+    print(f"\nModel saved: {model_path}   (predict new data: python predict.py data/compas_new_people.csv predictions.csv)")
 
     # week 9: predict the new people (no target) with the refit pipeline, if the config asks for it
     predict_config = config.get("predict")
